@@ -1,0 +1,10 @@
+node_modules/
+logs/
+*.log
+cmd.txt
+gemini_key.txt
+guard.pid
+watch.pid
+bot.out.log
+bot.err.log
+.env

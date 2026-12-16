@@ -1,0 +1,17 @@
+﻿AyaanXBot 24x7 - Environment Variables
+======================================
+
+MC_HOST=lolsmpreunited.mcsh.gg
+MC_PORT=25565
+MC_AUTH=offline
+MC_VERSION=1.21.11
+BOT_NAMES=AyaanXBot1
+BOT_SLOT=1
+
+# Chat AI (optional, na ho to bot rule-based reply karega)
+GEMINI_API_KEY=
+
+# RAM kam ho to:
+# AUTO_MODE=0
+
+# MAX_RUNTIME_MIN cloud/GitHub ke liye; local 24x7 me set mat karo.

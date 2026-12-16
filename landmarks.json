@@ -1,0 +1,43 @@
+{
+  "village": [
+    {
+      "x": 613,
+      "y": 71,
+      "z": 1817,
+      "dimension": "overworld",
+      "foundAt": 1796665817169
+    }
+  ],
+  "dungeon": [
+    {
+      "x": 703,
+      "y": 19,
+      "z": 1717,
+      "dimension": "overworld",
+      "foundAt": 1796750358378
+    }
+  ],
+  "nether_portal": [
+    {
+      "x": 610,
+      "y": 69,
+      "z": 1827,
+      "dimension": "overworld",
+      "foundAt": 1797158477990
+    },
+    {
+      "x": 643,
+      "y": 69,
+      "z": 1851,
+      "dimension": "overworld",
+      "foundAt": 1797164124144
+    },
+    {
+      "x": 656,
+      "y": 64,
+      "z": 1814,
+      "dimension": "overworld",
+      "foundAt": 1797179635432
+    }
+  ]
+}
