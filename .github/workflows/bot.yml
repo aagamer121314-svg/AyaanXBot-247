@@ -1,9 +1,9 @@
 name: afk-bot
 
-# TRUE 24/7: 4 bot slots (parallel) + 1 XP farmer, sab ek run me.
-# Har job ~340 min chalti hai; 'chain' job run khatam hote hi turant next run
-# dispatch karta hai (self-chaining) — cron ke delay/skip pe depend nahi.
-# Schedule cron sirf backup hai (agar chain kabhi toot jaye to 6h me restart).
+# TRUE 24/7:
+# 1) Bots Shift Mode: Ek waqt me sirf 1 bot server me rahega; har 1 ghante (60 min) baad
+#    purana bot leave karega aur agla bot (1 -> 2 -> 3 -> 4) join karega.
+# 2) XP Farmer: Sirf tab active hoga jab AyaanXDeathh ya manu_ydv server me online hon.
 
 on:
   schedule:
@@ -11,7 +11,7 @@ on:
   workflow_dispatch:
     inputs:
       max_minutes:
-        description: 'Bot kitne minute chale (real: 340, test: 3)'
+        description: 'Total cycle kitne minute chale (real: 340, test: 4)'
         required: false
         default: '340'
       bot_names:
@@ -19,9 +19,6 @@ on:
         required: false
         default: ''
 
-# Ek waqt me ek hi MAIN run; next run queue me wait karta hai aur pichla
-# khatam hote hi turant start hota hai (cancel nahi hota).
-# Test run (alag bot_names) apne alag group me turant chalta hai.
 concurrency:
   group: afk-bot-${{ github.event.inputs.bot_names != '' && 'test' || '24x7' }}
   cancel-in-progress: false
@@ -34,11 +31,6 @@ jobs:
   bot:
     timeout-minutes: 355
     runs-on: ubuntu-latest
-    strategy:
-      fail-fast: false
-      max-parallel: 4
-      matrix:
-        slot: [1, 2, 3, 4]
     steps:
       - name: Checkout
         uses: actions/checkout@v4
@@ -56,17 +48,41 @@ jobs:
       - name: Install deps
         run: npm ci --omit=dev || npm install --omit=dev
 
-      - name: Run bot
+      - name: Run bots in 1-hour shifts
         env:
           MC_HOST: lolsmpreunited.mcsh.gg
           MC_PORT: '25565'
           MC_AUTH: offline
           MC_VERSION: '1.21.11'
           BOT_NAMES: ${{ github.event.inputs.bot_names || 'AyaanXBot1,AyaanXBot2,AyaanXBot3,AyaanXBot4' }}
-          BOT_SLOT: ${{ matrix.slot }}
           GEMINI_API_KEY: ${{ secrets.GEMINI_API_KEY }}
-          MAX_RUNTIME_MIN: ${{ github.event.inputs.max_minutes || '340' }}
-        run: node afk.js
+          TOTAL_MIN: ${{ github.event.inputs.max_minutes || '340' }}
+        run: |
+          SHIFT_MIN=60
+          if [ "$TOTAL_MIN" -lt 60 ]; then
+            SHIFT_MIN=$(( TOTAL_MIN / 4 ))
+            if [ "$SHIFT_MIN" -lt 1 ]; then SHIFT_MIN=1; fi
+          fi
+
+          ELAPSED=0
+          SLOT=1
+          while [ "$ELAPSED" -lt "$TOTAL_MIN" ]; do
+            REMAINING=$(( TOTAL_MIN - ELAPSED ))
+            RUN_MIN=$SHIFT_MIN
+            if [ "$REMAINING" -lt "$RUN_MIN" ]; then
+              RUN_MIN=$REMAINING
+            fi
+
+            echo "=== Shift Start: Slot $SLOT (${RUN_MIN} min) ==="
+            BOT_SLOT=$SLOT MAX_RUNTIME_MIN=$RUN_MIN node afk.js || true
+
+            ELAPSED=$(( ELAPSED + RUN_MIN ))
+            SLOT=$(( SLOT + 1 ))
+            if [ "$SLOT" -gt 4 ]; then
+              SLOT=1
+            fi
+            sleep 5
+          done
 
       - name: Save bot state
         if: always()
@@ -80,7 +96,7 @@ jobs:
             echo "No state change"
             exit 0
           fi
-          git commit -m "bot state slot${{ matrix.slot }} $(date -u +%FT%TZ)"
+          git commit -m "bot state shift $(date -u +%FT%TZ)"
           for i in 1 2 3; do
             if git push origin HEAD:main; then exit 0; fi
             sleep 5
@@ -109,13 +125,15 @@ jobs:
       - name: Install deps
         run: npm ci --omit=dev || npm install --omit=dev
 
-      - name: Run xp farmer
+      - name: Run xp farmer (only when AyaanXDeathh or manu_ydv is online)
         env:
           MC_HOST: lolsmpreunited.mcsh.gg
           MC_PORT: '25565'
           MC_AUTH: offline
           MC_VERSION: '1.21.11'
-          FARMER_OWNER_GATE: '0'
+          FARMER_OWNER_GATE: '1'
+          FARMER_OWNERS: 'AyaanXDeathh,manu_ydv'
+          OWNER_NAMES: 'AyaanXDeathh,manu_ydv'
           MAX_RUNTIME_MIN: ${{ github.event.inputs.max_minutes || '340' }}
         run: node farmer/afk.js
 
@@ -140,11 +158,6 @@ jobs:
           done
           echo "state push failed (non-fatal)"
 
-  # Self-chaining: bot+farmer khatam hote hi turant next run queue kar do.
-  # Guard 1: run 60 min se chhota (test run) to chain nahi — runaway loop nahi.
-  # Guard 2: koi run pehle se queued hai to extra dispatch nahi — backlog nahi.
-  # (Agar sab jobs fail ho jayein to bhi chain hota hai — cron-jaisa retry,
-  #  lekin duration guard fast crash-loops ko rok deta hai.)
   chain:
     needs: [bot, farmer]
     if: ${{ always() && !cancelled() }}
