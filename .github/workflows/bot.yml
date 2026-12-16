@@ -1,0 +1,174 @@
+name: afk-bot
+
+# TRUE 24/7: 4 bot slots (parallel) + 1 XP farmer, sab ek run me.
+# Har job ~340 min chalti hai; 'chain' job run khatam hote hi turant next run
+# dispatch karta hai (self-chaining) — cron ke delay/skip pe depend nahi.
+# Schedule cron sirf backup hai (agar chain kabhi toot jaye to 6h me restart).
+
+on:
+  schedule:
+    - cron: '0 */6 * * *'
+  workflow_dispatch:
+    inputs:
+      max_minutes:
+        description: 'Bot kitne minute chale (real: 340, test: 3)'
+        required: false
+        default: '340'
+      bot_names:
+        description: 'Test ke liye alag names (khali = AyaanXBot1..4)'
+        required: false
+        default: ''
+
+# Ek waqt me ek hi MAIN run; next run queue me wait karta hai aur pichla
+# khatam hote hi turant start hota hai (cancel nahi hota).
+# Test run (alag bot_names) apne alag group me turant chalta hai.
+concurrency:
+  group: afk-bot-${{ github.event.inputs.bot_names != '' && 'test' || '24x7' }}
+  cancel-in-progress: false
+
+permissions:
+  contents: write
+  actions: write
+
+jobs:
+  bot:
+    timeout-minutes: 355
+    runs-on: ubuntu-latest
+    strategy:
+      fail-fast: false
+      max-parallel: 4
+      matrix:
+        slot: [1, 2, 3, 4]
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v4
+
+      - name: Latest main (state sync)
+        run: |
+          git fetch origin main
+          git reset --hard origin/main
+
+      - name: Node setup
+        uses: actions/setup-node@v4
+        with:
+          node-version: '20'
+
+      - name: Install deps
+        run: npm ci --omit=dev || npm install --omit=dev
+
+      - name: Run bot
+        env:
+          MC_HOST: lolsmpreunited.mcsh.gg
+          MC_PORT: '25565'
+          MC_AUTH: offline
+          MC_VERSION: '1.21.11'
+          BOT_NAMES: ${{ github.event.inputs.bot_names || 'AyaanXBot1,AyaanXBot2,AyaanXBot3,AyaanXBot4' }}
+          BOT_SLOT: ${{ matrix.slot }}
+          GEMINI_API_KEY: ${{ secrets.GEMINI_API_KEY }}
+          MAX_RUNTIME_MIN: ${{ github.event.inputs.max_minutes || '340' }}
+        run: node afk.js
+
+      - name: Save bot state
+        if: always()
+        run: |
+          git config user.name "AyaanXBot"
+          git config user.email "bot@users.noreply.github.com"
+          for f in state.json biomes.json trees.json seed.txt landmarks.json; do
+            if [ -f "$f" ]; then git add -f "$f"; fi
+          done
+          if git diff --cached --quiet; then
+            echo "No state change"
+            exit 0
+          fi
+          git commit -m "bot state slot${{ matrix.slot }} $(date -u +%FT%TZ)"
+          for i in 1 2 3; do
+            if git push origin HEAD:main; then exit 0; fi
+            sleep 5
+            git fetch origin main
+            git rebase origin/main || true
+          done
+          echo "state push failed (non-fatal)"
+
+  farmer:
+    timeout-minutes: 355
+    runs-on: ubuntu-latest
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v4
+
+      - name: Latest main (state sync)
+        run: |
+          git fetch origin main
+          git reset --hard origin/main
+
+      - name: Node setup
+        uses: actions/setup-node@v4
+        with:
+          node-version: '20'
+
+      - name: Install deps
+        run: npm ci --omit=dev || npm install --omit=dev
+
+      - name: Run xp farmer
+        env:
+          MC_HOST: lolsmpreunited.mcsh.gg
+          MC_PORT: '25565'
+          MC_AUTH: offline
+          MC_VERSION: '1.21.11'
+          FARMER_OWNER_GATE: '0'
+          MAX_RUNTIME_MIN: ${{ github.event.inputs.max_minutes || '340' }}
+        run: node farmer/afk.js
+
+      - name: Save farmer state
+        if: always()
+        run: |
+          git config user.name "AyaanXBot"
+          git config user.email "bot@users.noreply.github.com"
+          for f in farmer/state.json farmer/biomes.json farmer/trees.json farmer/seed.txt farmer/landmarks.json; do
+            if [ -f "$f" ]; then git add -f "$f"; fi
+          done
+          if git diff --cached --quiet; then
+            echo "No state change"
+            exit 0
+          fi
+          git commit -m "farmer state $(date -u +%FT%TZ)"
+          for i in 1 2 3; do
+            if git push origin HEAD:main; then exit 0; fi
+            sleep 5
+            git fetch origin main
+            git rebase origin/main || true
+          done
+          echo "state push failed (non-fatal)"
+
+  # Self-chaining: bot+farmer khatam hote hi turant next run queue kar do.
+  # Guard 1: run 60 min se chhota (test run) to chain nahi — runaway loop nahi.
+  # Guard 2: koi run pehle se queued hai to extra dispatch nahi — backlog nahi.
+  # (Agar sab jobs fail ho jayein to bhi chain hota hai — cron-jaisa retry,
+  #  lekin duration guard fast crash-loops ko rok deta hai.)
+  chain:
+    needs: [bot, farmer]
+    if: ${{ always() && !cancelled() }}
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    steps:
+      - name: Chain next run
+        env:
+          GH_TOKEN: ${{ github.token }}
+          GH_REPO: ${{ github.repository }}
+        run: |
+          started=$(gh api "repos/$GH_REPO/actions/runs/$GITHUB_RUN_ID" --jq .run_started_at)
+          start_s=$(date -u -d "$started" +%s)
+          now_s=$(date -u +%s)
+          mins=$(( (now_s - start_s) / 60 ))
+          echo "run duration: ${mins} min"
+          if [ "$mins" -lt 60 ]; then
+            echo "Short run (test/quick-fail) — chain skip"
+            exit 0
+          fi
+          queued=$(gh api "repos/$GH_REPO/actions/workflows/bot.yml/runs?status=queued&per_page=1" --jq .total_count)
+          if [ "$queued" -gt 0 ]; then
+            echo "Ek run pehle se queued hai — dispatch skip"
+            exit 0
+          fi
+          gh workflow run bot.yml --ref main -f max_minutes=340
+          echo "Next 24/7 run queued — bots restart in ~1-2 min"
